@@ -13,6 +13,7 @@ import sys
 
 KEEP_AS_TEXT = ("desk_frozen.py",)                      # the app's entry point: the builder needs it as text
 LEAVE_OUT = ("test_", "build_", "conftest", "desk_release", "desk_gate")
+DOCS = ("README.md", "README_ANALYST.md", "README_MULTIBAGGER.md", "REFRESH_RUNBOOK.md")
 
 
 def main(src, out):
@@ -51,9 +52,15 @@ def main(src, out):
     shutil.rmtree("build", ignore_errors=True)
     os.remove("_rd_setup.py")
     with open("run_server.py", "w", encoding="utf-8") as fh:
-        fh.write("import os\nimport uvicorn\nimport research_server as rs\n"
+        fh.write("import os\nimport sys\n"
+                 "if sys.stdout is None:\n    sys.stdout = open(os.devnull, 'w')\n"
+                 "if sys.stderr is None:\n    sys.stderr = open(os.devnull, 'w')\n"
+                 "import uvicorn\nimport research_server as rs\n"
                  "uvicorn.run(rs.app, host='127.0.0.1', port=int(os.environ.get('RP_PORT', '8765')), log_level='warning')\n")
-    left = len([f for f in glob.glob("*.py") if f not in KEEP_AS_TEXT and f != "run_server.py"])
+    for f in KEEP_AS_TEXT + DOCS:                      # the launcher travels in the app itself; notes stay home
+        if os.path.exists(f):
+            os.remove(f)
+    left = len([f for f in glob.glob("*.py") if f != "run_server.py"])
     print("modules: %d   compiled: %d   left as text: %d   builder exit: %d" % (len(mods), built, left, code))
     return 0 if built == len(mods) else 1
 
