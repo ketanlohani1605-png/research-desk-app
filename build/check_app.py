@@ -50,6 +50,10 @@ ok = ok and not leaked and len(listing.splitlines()) > 50
 
 prog = os.path.join(tmp, "program")
 shutil.copytree(inside, prog, symlinks=False)
+readable = [os.path.relpath(os.path.join(d, f), prog) for d, _, fs in os.walk(prog) for f in fs
+            if f.endswith((".py", ".pyc", ".pyx", ".c")) and os.path.relpath(os.path.join(d, f), prog) != "run_server.py"]
+print("readable program files in the app: %d" % len(readable))
+ok = ok and not readable
 code = subprocess.run([sys.executable, os.path.join(HERE, "smoke.py"), prog, "--app", exe, "--compare", baseline]).returncode
 ok = ok and code == 0
 print("app check: %s" % ("passed" if ok else "FAILED"))

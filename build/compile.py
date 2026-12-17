@@ -14,6 +14,9 @@ import sys
 KEEP_AS_TEXT = ("desk_frozen.py",)                      # the app's entry point: the builder needs it as text
 LEAVE_OUT = ("test_", "build_", "conftest", "desk_release", "desk_gate")
 DOCS = ("README.md", "README_ANALYST.md", "README_MULTIBAGGER.md", "REFRESH_RUNBOOK.md")
+KEEP_FOLDERS = ("desk_ui", "market_lists")            # everything else in a folder is for developers or the owner
+DROP_ENDINGS = (".command", ".bat", ".vbs", ".sh", ".pyx")
+DROP_FILES = ("requirements.txt", "sample_research_note.html")
 
 
 def main(src, out):
@@ -60,6 +63,17 @@ def main(src, out):
     for f in KEEP_AS_TEXT + DOCS:                      # the launcher travels in the app itself; notes stay home
         if os.path.exists(f):
             os.remove(f)
+    # Only what the program needs at run time travels: its own folders on a short list, and no scripts or notes.
+    for d in os.listdir("."):
+        if os.path.isdir(d) and d not in KEEP_FOLDERS:
+            shutil.rmtree(d)
+        elif os.path.isfile(d) and (d.startswith(".") or d.endswith(DROP_ENDINGS) or d in DROP_FILES):
+            os.remove(d)
+    stray = [os.path.join(dp, f) for dp, _, fs in os.walk(".") for f in fs
+             if f.endswith((".py", ".pyc", ".pyx", ".c")) and os.path.join(dp, f) != os.path.join(".", "run_server.py")]
+    if stray:
+        print("readable program files left: %d" % len(stray))
+        return 1
     left = len([f for f in glob.glob("*.py") if f != "run_server.py"])
     print("modules: %d   compiled: %d   left as text: %d   builder exit: %d" % (len(mods), built, left, code))
     return 0 if built == len(mods) else 1
