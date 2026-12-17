@@ -128,7 +128,7 @@ jobs:
           python3 -c "import json; d=json.load(open('app.json')); assert d['mac']['sha256'] and d['windows']['program_sha256']; print('app.json ok')"
           gh release upload "v$V" app.json --clobber --repo "$R"
           gh release edit "v$V" --draft=false --latest --repo "$R"
-          for t in $(gh release list --repo "$R" --limit 50 --json tagName,isDraft,createdAt -q '[.[] | select(.isDraft | not)] | sort_by(.createdAt) | reverse | .[3:] | .[].tagName'); do
+          for t in $(gh release list --repo "$R" --limit 50 --json tagName,isDraft,publishedAt -q '[.[] | select(.isDraft | not)] | sort_by(.publishedAt) | reverse | .[3:] | .[].tagName'); do
             gh release delete "$t" --yes --cleanup-tag --repo "$R" || true
           done
           echo "published $V"
