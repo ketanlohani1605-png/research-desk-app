@@ -1,26 +1,81 @@
 name: Build Research Desk
 
-# Builds the Research Desk apps from the private program. Only the finished apps ever appear here.
+# Builds the Research Desk apps from the private program and publishes them as a release. Only the finished apps
+# (the program compiled, nothing readable of it) ever appear here. The apps fetch new releases by themselves.
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "23 */4 * * *"          # every four hours; a build happens only when the program has changed
 
 permissions:
   contents: write
 
+concurrency:
+  group: build
+  cancel-in-progress: false
+
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.v.outputs.go }}
+      version: ${{ steps.v.outputs.version }}
+      sha: ${{ steps.v.outputs.sha }}
+    steps:
+      - name: Newest program and last app
+        id: v
+        env:
+          SRC_KEY: ${{ secrets.SRC_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SRC_KEY" > ~/.ssh/src_key
+          chmod 600 ~/.ssh/src_key
+          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
+          SHA=$(GIT_SSH_COMMAND="ssh -i $HOME/.ssh/src_key -o IdentitiesOnly=yes" git ls-remote git@github.com:ketanlohani1605-png/research-desk.git refs/heads/main | cut -f1)
+          rm -f ~/.ssh/src_key
+          LAST=$(gh release view --repo "$GITHUB_REPOSITORY" --json body -q .body 2>/dev/null | grep -o 'program [0-9a-f]\{40\}' | cut -d' ' -f2 || true)
+          GO=true
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$SHA" = "$LAST" ]; then GO=false; fi
+          V="2.$(date -u +%y%m%d).${{ github.run_number }}"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "go=$GO" >> "$GITHUB_OUTPUT"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "build: $GO   version: $V"
+      - name: Open a draft release
+        if: steps.v.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          R="$GITHUB_REPOSITORY"
+          for t in $(gh release list --repo "$R" --limit 50 --json tagName,isDraft -q '.[] | select(.isDraft) | .tagName'); do
+            gh release delete "$t" --yes --repo "$R" || true
+          done
+          gh release create "v${{ steps.v.outputs.version }}" --draft --repo "$R" \
+            --title "Research Desk ${{ steps.v.outputs.version }}" \
+            --notes "Download Research-Desk-mac.zip (Mac with Apple silicon) or Research-Desk-windows.zip (Windows 10 or 11). Open it once; after that it keeps itself up to date. program ${{ steps.v.outputs.sha }}"
+
   build:
+    needs: prepare
+    if: needs.prepare.outputs.go == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-latest]
+        include:
+          - os: macos-15
+            plat: mac
+          - os: windows-latest
+            plat: windows
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Fetch the program (private)
         uses: actions/checkout@v4
         with:
           repository: ketanlohani1605-png/research-desk
+          ref: ${{ needs.prepare.outputs.sha }}
           ssh-key: ${{ secrets.SRC_KEY }}
           path: src
           persist-credentials: false
@@ -31,11 +86,49 @@ jobs:
         shell: bash
         run: |
           python -m pip install --upgrade pip > /dev/null
-          python -m pip install -r src/requirements.txt cython setuptools wheel > /dev/null
-          python -c "import numpy, pandas, scipy, statsmodels, fastapi, uvicorn, pyarrow; print('libraries ready')"
+          python -m pip install -r src/requirements.txt cython setuptools wheel certifi "pyinstaller>=6.11,<7" "pywebview==6.2.1" > /dev/null
+          python -c "import numpy, pandas, scipy, statsmodels, fastapi, uvicorn, pyarrow, webview, PyInstaller; print('libraries ready')"
       - name: Compile
         shell: bash
         run: python build/compile.py src out
-      - name: Check that the compiled program runs
+      - name: Check the compiled program
         shell: bash
-        run: python build/smoke.py out
+        run: python build/smoke.py out --save baseline.json
+      - name: Pack the app
+        shell: bash
+        run: python build/pack.py src out "${{ needs.prepare.outputs.version }}" ${{ matrix.plat }}
+      - name: Check the app
+        shell: bash
+        run: python build/check_app.py src ${{ matrix.plat }} baseline.json
+      - name: Add to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "v${{ needs.prepare.outputs.version }}" release/* --clobber --repo "$GITHUB_REPOSITORY"
+
+  publish:
+    needs: [prepare, build]
+    if: needs.prepare.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish, and keep only the last three releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -e
+          R="$GITHUB_REPOSITORY"
+          mkdir r && cd r
+          gh release download "v$V" --repo "$R" --pattern "*.sha256" --pattern "runtime-*.txt"
+          for P in mac windows; do
+            A=$(cut -c1-64 Research-Desk-$P.zip.sha256); G=$(cut -c1-64 program-$P.zip.sha256); T=$(cut -c1-16 runtime-$P.txt)
+            printf '"%s":{"file":"Research-Desk-%s.zip","sha256":"%s","runtime":"%s","program":"program-%s.zip","program_sha256":"%s"}' "$P" "$P" "$A" "$T" "$P" "$G" > "$P.part"
+          done
+          printf '{"version":"%s",%s,%s}\n' "$V" "$(cat mac.part)" "$(cat windows.part)" > app.json
+          python3 -c "import json; d=json.load(open('app.json')); assert d['mac']['sha256'] and d['windows']['program_sha256']; print('app.json ok')"
+          gh release upload "v$V" app.json --clobber --repo "$R"
+          gh release edit "v$V" --draft=false --latest --repo "$R"
+          for t in $(gh release list --repo "$R" --limit 50 --json tagName,isDraft,createdAt -q '[.[] | select(.isDraft | not)] | sort_by(.createdAt) | reverse | .[3:] | .[].tagName'); do
+            gh release delete "$t" --yes --cleanup-tag --repo "$R" || true
+          done
+          echo "published $V"
