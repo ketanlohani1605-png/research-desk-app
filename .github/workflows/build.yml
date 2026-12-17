@@ -1,0 +1,41 @@
+name: Build Research Desk
+
+# Builds the Research Desk apps from the private program. Only the finished apps ever appear here.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the program (private)
+        uses: actions/checkout@v4
+        with:
+          repository: ketanlohani1605-png/research-desk
+          ssh-key: ${{ secrets.SRC_KEY }}
+          path: src
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tools
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip > /dev/null
+          python -m pip install -r src/requirements.txt cython setuptools wheel > /dev/null
+          python -c "import numpy, pandas, scipy, statsmodels, fastapi, uvicorn, pyarrow; print('libraries ready')"
+      - name: Compile
+        shell: bash
+        run: python build/compile.py src out
+      - name: Check that the compiled program runs
+        shell: bash
+        run: python build/smoke.py out
